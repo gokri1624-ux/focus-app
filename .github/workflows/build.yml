@@ -23,26 +23,11 @@ jobs:
       - name: Create Flutter project and add our code
         run: |
           flutter create --org com.focus --project-name focus_app app
-          cp lib/*.dart app/lib/
+          rm -rf app/lib
+          cp -r lib app/lib
           cd app
           flutter pub add flutter_foreground_task:^8.17.0 shared_preferences
-          python3 - <<'EOF'
-          p = 'android/app/src/main/AndroidManifest.xml'
-          s = open(p).read()
-          perms = '''<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-              <uses-permission android:name="android.permission.WAKE_LOCK" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              '''
-          svc = '''<service
-                  android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
-                  android:foregroundServiceType="dataSync"
-                  android:exported="false" />
-              '''
-          s = s.replace('<application', perms + '<application', 1)
-          s = s.replace('</application>', svc + '</application>', 1)
-          open(p, 'w').write(s)
-          EOF
+          python3 ../android_src/patch.py
 
       - name: Build APK
         run: |
