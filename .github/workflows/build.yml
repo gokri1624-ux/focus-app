@@ -23,7 +23,7 @@ jobs:
       - name: Create Flutter project and add our code
         run: |
           flutter create --org com.focus --project-name focus_app app
-          cp lib/main.dart app/lib/main.dart
+          cp lib/*.dart app/lib/
           cd app
           flutter pub add flutter_foreground_task:^8.17.0 shared_preferences
           python3 - <<'EOF'
