@@ -146,17 +146,27 @@ class Blocker {
     } catch (_) {}
   }
 
-  static Future<bool> enabled() async {
+  static Future<Map<String, bool>> perms() async {
     try {
-      return (await _ch.invokeMethod<bool>('enabled')) ?? false;
+      final r = await _ch.invokeMethod<Map<dynamic, dynamic>>('perms');
+      return {
+        'usage': (r?['usage'] ?? false) as bool,
+        'overlay': (r?['overlay'] ?? false) as bool,
+      };
     } catch (_) {
-      return false;
+      return {'usage': false, 'overlay': false};
     }
   }
 
-  static Future<void> openSettings() async {
+  static Future<void> openUsage() async {
     try {
-      await _ch.invokeMethod('openSettings');
+      await _ch.invokeMethod('openUsage');
+    } catch (_) {}
+  }
+
+  static Future<void> openOverlay() async {
+    try {
+      await _ch.invokeMethod('openOverlay');
     } catch (_) {}
   }
 }
@@ -171,7 +181,8 @@ class ShieldPage extends StatefulWidget {
 }
 
 class _ShieldPageState extends State<ShieldPage> with WidgetsBindingObserver {
-  bool? on;
+  bool? usageOk;
+  bool? overlayOk;
   String q = '';
 
   @override
@@ -194,50 +205,72 @@ class _ShieldPageState extends State<ShieldPage> with WidgetsBindingObserver {
   }
 
   Future<void> _check() async {
-    final v = await Blocker.enabled();
-    if (mounted) setState(() => on = v);
+    final r = await Blocker.perms();
+    if (mounted) {
+      setState(() {
+        usageOk = r['usage'];
+        overlayOk = r['overlay'];
+      });
+    }
   }
 
+  Widget _permRow(Pal p, String title, String sub, bool? ok, VoidCallback open) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(children: [
+          Icon(
+              ok == true
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              color: ok == true ? p.ac : p.mut,
+              size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title,
+                  style: TextStyle(
+                      color: p.ink, fontSize: 14, fontWeight: FontWeight.w600)),
+              Text(sub, style: TextStyle(color: p.mut, fontSize: 12)),
+            ]),
+          ),
+          if (ok != true)
+            GestureDetector(
+              onTap: open,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                decoration: BoxDecoration(
+                    color: p.ac, borderRadius: BorderRadius.circular(20)),
+                child: Text('Allow',
+                    style: TextStyle(
+                        color: p.on, fontSize: 13, fontWeight: FontWeight.w600)),
+              ),
+            ),
+        ]),
+      );
+
   Widget _status(Pal p) {
-    if (on == null) return const SizedBox.shrink();
+    if (usageOk == null) return const SizedBox.shrink();
+    final ready = usageOk == true && overlayOk == true;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
           color: p.soft, borderRadius: BorderRadius.circular(16)),
-      child: on!
-          ? Row(children: [
-              Icon(Icons.check_circle_rounded, color: p.ac, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                    'Blocking is ready. Start the timer and your chosen apps will be covered.',
-                    style: TextStyle(color: p.ink, fontSize: 14, height: 1.4)),
-              ),
-            ])
-          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('One step to switch blocking on',
-                  style: TextStyle(
-                      color: p.ink, fontSize: 15, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 6),
-              Text(
-                  'Open Accessibility settings, choose Installed apps (or Downloaded apps), tap Focus and turn it on. Android shows a standard warning. Focus only checks which app is open and never reads your screen.\n\nIf the switch is greyed out: Settings, Apps, Focus, the three-dot menu, then Allow restricted settings.',
-                  style: TextStyle(color: p.mut, fontSize: 13, height: 1.5)),
-              const SizedBox(height: 14),
-              GestureDetector(
-                onTap: Blocker.openSettings,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-                  decoration: BoxDecoration(
-                      color: p.ac, borderRadius: BorderRadius.circular(24)),
-                  child: Text('Open Accessibility settings',
-                      style: TextStyle(
-                          color: p.on,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600)),
-                ),
-              ),
-            ]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(ready ? 'Blocking is ready' : 'Two quick permissions to switch blocking on',
+            style: TextStyle(
+                color: p.ink, fontSize: 15, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Text(
+            ready
+                ? 'Start the timer and your chosen apps will be covered.'
+                : 'Tap Allow, find Focus in the list, turn it on, then come back here.',
+            style: TextStyle(color: p.mut, fontSize: 13, height: 1.4)),
+        const SizedBox(height: 8),
+        _permRow(p, 'Usage access', 'Lets Focus see which app is open',
+            usageOk, Blocker.openUsage),
+        _permRow(p, 'Display over other apps',
+            'Lets Focus show the Stay with it screen', overlayOk, Blocker.openOverlay),
+      ]),
     );
   }
 
