@@ -103,16 +103,159 @@ class CirclePage extends StatelessWidget {
 }
 
 // =====================================================================
-//  SHIELD (choices are saved; real blocking is the next update)
+//  APP BLOCKING (talks to the native Android service)
 // =====================================================================
-class ShieldPage extends StatelessWidget {
+const accentArgb = [
+  0xFF7189FF, 0xFF9B7BFF, 0xFF2DD4A7, 0xFFFF6B9A, 0xFFFFB347, 0xFFC9D1E4,
+];
+
+const quotes = [
+  'Future you is already grateful for this hour.',
+  'Discipline is choosing what you want most over what you want now.',
+  'Every hour you study now is a patient you will help later.',
+  'Small sessions, done daily, beat heroic cramming.',
+  'The scroll will still be there. This hour will not.',
+  'You did not come this far to only come this far.',
+  'Focus now. Rest properly later.',
+  'Distraction is a loan from tomorrow. Do not take it.',
+  'Consistency beats intensity.',
+  'A great rank is built from hours exactly like this one.',
+];
+
+class Blocker {
+  static const _ch = MethodChannel('focus/blocker');
+
+  static Future<List<Map<String, String>>> apps() async {
+    try {
+      final r = await _ch.invokeMethod<List<dynamic>>('apps');
+      return (r ?? []).map((e) => Map<String, String>.from(e as Map)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> configure(List<String> blocked, int accent) async {
+    try {
+      await _ch.invokeMethod('configure', {'blocked': blocked, 'accent': accent});
+    } catch (_) {}
+  }
+
+  static Future<void> setActive(bool on, String subject) async {
+    try {
+      await _ch.invokeMethod('active', {'on': on, 'subject': subject});
+    } catch (_) {}
+  }
+
+  static Future<bool> enabled() async {
+    try {
+      return (await _ch.invokeMethod<bool>('enabled')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> openSettings() async {
+    try {
+      await _ch.invokeMethod('openSettings');
+    } catch (_) {}
+  }
+}
+
+// =====================================================================
+//  SHIELD PAGE
+// =====================================================================
+class ShieldPage extends StatefulWidget {
   const ShieldPage({super.key});
+  @override
+  State<ShieldPage> createState() => _ShieldPageState();
+}
+
+class _ShieldPageState extends State<ShieldPage> with WidgetsBindingObserver {
+  bool? on;
+  String q = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+    if (app.installed.isEmpty) app.loadInstalled();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final v = await Blocker.enabled();
+    if (mounted) setState(() => on = v);
+  }
+
+  Widget _status(Pal p) {
+    if (on == null) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+          color: p.soft, borderRadius: BorderRadius.circular(16)),
+      child: on!
+          ? Row(children: [
+              Icon(Icons.check_circle_rounded, color: p.ac, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                    'Blocking is ready. Start the timer and your chosen apps will be covered.',
+                    style: TextStyle(color: p.ink, fontSize: 14, height: 1.4)),
+              ),
+            ])
+          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('One step to switch blocking on',
+                  style: TextStyle(
+                      color: p.ink, fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Text(
+                  'Open Accessibility settings, choose Installed apps (or Downloaded apps), tap Focus and turn it on. Android shows a standard warning. Focus only checks which app is open and never reads your screen.\n\nIf the switch is greyed out: Settings, Apps, Focus, the three-dot menu, then Allow restricted settings.',
+                  style: TextStyle(color: p.mut, fontSize: 13, height: 1.5)),
+              const SizedBox(height: 14),
+              GestureDetector(
+                onTap: Blocker.openSettings,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                  decoration: BoxDecoration(
+                      color: p.ac, borderRadius: BorderRadius.circular(24)),
+                  child: Text('Open Accessibility settings',
+                      style: TextStyle(
+                          color: p.on,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: app,
       builder: (c, _) {
         final p = Pal.of(c);
+        final list = app.installed
+            .where((a) => a['name']!.toLowerCase().contains(q.toLowerCase()))
+            .toList()
+          ..sort((a, b) {
+            final x = app.blocked.contains(a['pkg']) ? 0 : 1;
+            final y = app.blocked.contains(b['pkg']) ? 0 : 1;
+            if (x != y) return x - y;
+            return a['name']!.toLowerCase().compareTo(b['name']!.toLowerCase());
+          });
         return ListView(
           padding: const EdgeInsets.fromLTRB(26, 18, 26, 140),
           children: [
@@ -124,41 +267,70 @@ class ShieldPage extends StatelessWidget {
                     letterSpacing: -0.6)),
             const SizedBox(height: 8),
             Text(
-                'Choose the apps to cover while your timer runs. Your choices are saved now. Real blocking switches on in the next update.',
+                'Pick the apps to cover while your timer runs. A calm screen with a short quote appears instead.',
                 style: TextStyle(color: p.mut, fontSize: 13, height: 1.5)),
-            const SizedBox(height: 22),
-            for (final k in app.shield.keys) ...[
+            const SizedBox(height: 20),
+            _status(p),
+            const SizedBox(height: 20),
+            TextField(
+              onChanged: (v) => setState(() => q = v),
+              style: TextStyle(color: p.ink),
+              decoration: InputDecoration(
+                hintText: 'Search apps',
+                hintStyle: TextStyle(color: p.mut),
+                prefixIcon: Icon(Icons.search_rounded, color: p.mut),
+                filled: true,
+                fillColor: p.soft,
+                isDense: true,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none),
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (app.installed.isEmpty)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Row(children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    alignment: Alignment.center,
-                    decoration:
-                        BoxDecoration(color: p.soft, shape: BoxShape.circle),
-                    child: Text(k.substring(0, math.min(2, k.length)),
-                        style: TextStyle(
-                            color: p.ac,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 14)),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                      child: Text(k,
-                          style: TextStyle(color: p.ink, fontSize: 15))),
-                  GestureDetector(
-                    onTap: () => app.toggleShield(k),
-                    child: AnimatedContainer(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Text('Loading your apps...',
+                    style: TextStyle(color: p.mut, fontSize: 14)),
+              ),
+            for (final a in list) ...[
+              GestureDetector(
+                onTap: () => app.toggleBlocked(a['pkg']!, a['name']!),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Row(children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      alignment: Alignment.center,
+                      decoration:
+                          BoxDecoration(color: p.soft, shape: BoxShape.circle),
+                      child: Text(
+                          a['name']!.isEmpty ? '?' : a['name']![0].toUpperCase(),
+                          style: TextStyle(
+                              color: p.ac,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15)),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Text(a['name']!,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: p.ink, fontSize: 15)),
+                    ),
+                    AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
                       width: 44,
                       height: 26,
                       padding: const EdgeInsets.all(3),
-                      alignment: app.shield[k]!
+                      alignment: app.blocked.contains(a['pkg'])
                           ? Alignment.centerRight
                           : Alignment.centerLeft,
                       decoration: BoxDecoration(
-                        color: app.shield[k]! ? p.ac : p.line,
+                        color:
+                            app.blocked.contains(a['pkg']) ? p.ac : p.line,
                         borderRadius: BorderRadius.circular(13),
                       ),
                       child: Container(
@@ -168,8 +340,8 @@ class ShieldPage extends StatelessWidget {
                             color: Colors.white, shape: BoxShape.circle),
                       ),
                     ),
-                  ),
-                ]),
+                  ]),
+                ),
               ),
               hair(p),
             ],
@@ -181,33 +353,37 @@ class ShieldPage extends StatelessWidget {
 }
 
 // =====================================================================
-//  "STAY FOCUSED" SCREEN (preview of what covers blocked apps)
+//  "STAY FOCUSED" SCREEN (in-app preview of what covers blocked apps)
 // =====================================================================
 class StayFocusedPage extends StatelessWidget {
   const StayFocusedPage({super.key});
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
-    final mins = math.max(1, app.elapsed ~/ 60);
+    final name = app.blockedNames.isEmpty
+        ? 'This app'
+        : app.blockedNames.values.first;
+    final quote = quotes[DateTime.now().second % quotes.length];
     return Scaffold(
       backgroundColor: p.bg,
       body: Center(
         child: Padding(
-          padding: const EdgeInsets.all(40),
+          padding: const EdgeInsets.all(36),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Container(
-              width: 200,
-              height: 200,
+              width: 180,
+              height: 180,
               decoration: BoxDecoration(color: p.soft, shape: BoxShape.circle),
               child: Center(
                 child: Container(
-                  width: 90,
-                  height: 90,
-                  decoration: BoxDecoration(color: p.ac, shape: BoxShape.circle),
+                  width: 80,
+                  height: 80,
+                  decoration:
+                      BoxDecoration(color: p.ac, shape: BoxShape.circle),
                 ),
               ),
             ),
-            const SizedBox(height: 40),
+            const SizedBox(height: 32),
             Text('Stay with it',
                 style: TextStyle(
                     color: p.ink,
@@ -215,11 +391,18 @@ class StayFocusedPage extends StatelessWidget {
                     fontWeight: FontWeight.w300,
                     letterSpacing: -0.6)),
             const SizedBox(height: 10),
-            Text(
-                'Instagram is shielded while you study ${app.subject}.\nYou are $mins minutes in.',
+            Text('$name is shielded while you study ${app.subject}.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: p.mut, fontSize: 14, height: 1.5)),
-            const SizedBox(height: 36),
+            const SizedBox(height: 24),
+            Text('\u201C$quote\u201D',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: p.ink,
+                    fontSize: 17,
+                    fontStyle: FontStyle.italic,
+                    height: 1.5)),
+            const SizedBox(height: 38),
             GestureDetector(
               onTap: () => Navigator.pop(context),
               child: Container(
@@ -231,15 +414,6 @@ class StayFocusedPage extends StatelessWidget {
                     style: TextStyle(
                         color: p.bg, fontWeight: FontWeight.w600, fontSize: 15)),
               ),
-            ),
-            const SizedBox(height: 18),
-            GestureDetector(
-              onTap: () {
-                app.stop();
-                Navigator.pop(context);
-              },
-              child: Text('End session',
-                  style: TextStyle(color: p.mut, fontSize: 13)),
             ),
           ]),
         ),
