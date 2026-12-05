@@ -112,17 +112,16 @@ class AppState extends ChangeNotifier {
   int goal = 6 * 3600;
   ThemeMode mode = ThemeMode.system;
   int accent = 0;
-  Map<String, bool> shield = {
-    'Instagram': true, 'YouTube': true, 'WhatsApp': false,
-    'Games': true, 'X': true, 'Shopping': false,
-  };
+  Set<String> blocked = {};
+  Map<String, String> blockedNames = {};
+  List<Map<String, String>> installed = [];
   DateTime? runStart;
   Timer? _t;
 
   bool get running => runStart != null;
   int get elapsed =>
       running ? DateTime.now().difference(runStart!).inSeconds : 0;
-  int get shieldCount => shield.values.where((v) => v).length;
+  int get shieldCount => blocked.length;
 
   Future<void> load() async {
     _p = await SharedPreferences.getInstance();
@@ -150,15 +149,18 @@ class AppState extends ChangeNotifier {
     final mi = _p.getInt('mode') ?? 0;
     mode = ThemeMode.values[mi.clamp(0, 2).toInt()];
     accent = (_p.getInt('accent') ?? 0).clamp(0, accents.length - 1).toInt();
-    final sh = _p.getString('shield');
-    if (sh != null) {
-      shield = (jsonDecode(sh) as Map<String, dynamic>)
-          .map((k, v) => MapEntry(k, v as bool));
+    blocked = (_p.getStringList('blocked') ?? <String>[]).toSet();
+    final bn = _p.getString('blocked_names');
+    if (bn != null) {
+      blockedNames = (jsonDecode(bn) as Map<String, dynamic>)
+          .map((k, v) => MapEntry(k, v as String));
     }
     final rs = _p.getInt('run_start');
     if (rs != null) {
       runStart = DateTime.fromMillisecondsSinceEpoch(rs);
       subject = _p.getString('run_subject') ?? subject;
+      await syncBlock();
+      await Blocker.setActive(true, subject);
       _startTicker();
       final up = await FlutterForegroundTask.isRunningService;
       if (!up) await _startService();
@@ -187,6 +189,8 @@ class AppState extends ChangeNotifier {
     runStart = DateTime.now();
     await _p.setInt('run_start', runStart!.millisecondsSinceEpoch);
     await _p.setString('run_subject', subject);
+    await syncBlock();
+    await Blocker.setActive(true, subject);
     await _startService();
     _startTicker();
     notifyListeners();
@@ -198,6 +202,7 @@ class AppState extends ChangeNotifier {
     final secs = DateTime.now().difference(st).inSeconds;
     _t?.cancel();
     runStart = null;
+    await Blocker.setActive(false, subject);
     await FlutterForegroundTask.stopService();
     if (secs >= 30) {
       sessions.add(Session(subject, st.millisecondsSinceEpoch, secs));
@@ -274,9 +279,25 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleShield(String k) {
-    shield[k] = !(shield[k] ?? false);
-    _p.setString('shield', jsonEncode(shield));
+  Future<void> syncBlock() =>
+      Blocker.configure(blocked.toList(), accentArgb[accent]);
+
+  void toggleBlocked(String pkg, String name) {
+    if (blocked.contains(pkg)) {
+      blocked.remove(pkg);
+      blockedNames.remove(pkg);
+    } else {
+      blocked.add(pkg);
+      blockedNames[pkg] = name;
+    }
+    _p.setStringList('blocked', blocked.toList());
+    _p.setString('blocked_names', jsonEncode(blockedNames));
+    syncBlock();
+    notifyListeners();
+  }
+
+  Future<void> loadInstalled() async {
+    installed = await Blocker.apps();
     notifyListeners();
   }
 
