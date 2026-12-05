@@ -1,16 +1,27 @@
-import android.accessibilityservice.AccessibilityService
+import android.app.AppOpsManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Process
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -50,19 +61,36 @@ class MainActivity : FlutterActivity() {
                         val on = call.argument<Boolean>("on") ?: false
                         val subject = call.argument<String>("subject") ?: ""
                         p.edit().putString("subject", subject).putBoolean("active", on).apply()
+                        val svc = Intent(this, WatchService::class.java)
+                        try {
+                            if (on) {
+                                if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
+                            } else {
+                                stopService(svc)
+                            }
+                        } catch (ex: Exception) {
+                        }
                         result.success(true)
                     }
-                    "enabled" -> {
-                        val s = Settings.Secure.getString(
-                            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                        ) ?: ""
-                        val cn = android.content.ComponentName(this, BlockerService::class.java)
-                        val a = cn.flattenToString()
-                        val b = cn.flattenToShortString()
-                        result.success(s.split(':').any { it.equals(a, true) || it.equals(b, true) })
+                    "perms" -> {
+                        val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+                        val usage = ops.checkOpNoThrow(
+                            AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
+                        ) == AppOpsManager.MODE_ALLOWED
+                        val overlay = Settings.canDrawOverlays(this)
+                        result.success(mapOf("usage" to usage, "overlay" to overlay))
                     }
-                    "openSettings" -> {
-                        val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    "openUsage" -> {
+                        val i = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(i)
+                        result.success(true)
+                    }
+                    "openOverlay" -> {
+                        val i = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         startActivity(i)
                         result.success(true)
@@ -73,9 +101,12 @@ class MainActivity : FlutterActivity() {
     }
 }
 
-class BlockerService : AccessibilityService() {
+class WatchService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
     private var overlay: View? = null
-    private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var current: String? = null
+    private var lastPoll = 0L
+    private var dismissedUntil = 0L
 
     private val quotes = listOf(
         "Future you is already grateful for this hour.",
@@ -95,33 +126,108 @@ class BlockerService : AccessibilityService() {
         "A great rank is built from hours exactly like this one."
     )
 
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        val p = getSharedPreferences("focus_block", Context.MODE_PRIVATE)
-        val l = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
-            if (key == "active" && !sp.getBoolean("active", false)) hide()
+    private val tick = object : Runnable {
+        override fun run() {
+            poll()
+            handler.postDelayed(this, 700)
         }
-        listener = l
-        p.registerOnSharedPreferenceChangeListener(l)
     }
 
-    override fun onInterrupt() {}
+    override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onUnbind(intent: Intent?): Boolean {
-        hide()
-        return super.onUnbind(intent)
-    }
-
-    override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        if (e == null || e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = e.packageName?.toString() ?: return
-        if (pkg == packageName || pkg == "com.android.systemui") return
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (imm.enabledInputMethodList.any { it.packageName == pkg }) return
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val p = getSharedPreferences("focus_block", Context.MODE_PRIVATE)
-        val active = p.getBoolean("active", false)
+        if (!p.getBoolean("active", false)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            startFg()
+        } catch (ex: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        lastPoll = System.currentTimeMillis() - 3000
+        handler.removeCallbacks(tick)
+        handler.post(tick)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(tick)
+        hide()
+        super.onDestroy()
+    }
+
+    private fun startFg() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel("focus_shield", "Shield", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "focus_shield")
+        else Notification.Builder(this)
+        val n = b.setContentTitle("Shield is on")
+            .setContentText("Your chosen apps are covered while you study")
+            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(2, n)
+        }
+    }
+
+    private fun isSystemOrIme(pkg: String): Boolean {
+        if (pkg == "com.android.systemui") return true
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        return imm.enabledInputMethodList.any { it.packageName == pkg }
+    }
+
+    private fun poll() {
+        val p = getSharedPreferences("focus_block", Context.MODE_PRIVATE)
+        if (!p.getBoolean("active", false)) {
+            hide()
+            stopSelf()
+            return
+        }
+        val now = System.currentTimeMillis()
+        try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val ev = usm.queryEvents(lastPoll - 1000, now)
+            val e = UsageEvents.Event()
+            while (ev.hasNextEvent()) {
+                ev.getNextEvent(e)
+                if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    current = e.packageName
+                } else if (e.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND && e.packageName == current) {
+                    current = null
+                }
+            }
+        } catch (ex: Exception) {
+        }
+        lastPoll = now
+        val pkg = current
         val blocked = p.getStringSet("blocked", emptySet()) ?: emptySet()
-        if (active && blocked.contains(pkg)) show(pkg) else hide()
+        if (pkg == null || pkg == packageName) {
+            hide()
+        } else if (blocked.contains(pkg)) {
+            if (now >= dismissedUntil) show(pkg)
+        } else if (!isSystemOrIme(pkg)) {
+            hide()
+        }
+    }
+
+    private fun goHome() {
+        val i = Intent(Intent.ACTION_MAIN)
+        i.addCategory(Intent.CATEGORY_HOME)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(i)
+        } catch (ex: Exception) {
+        }
     }
 
     private fun show(pkg: String) {
@@ -188,7 +294,7 @@ class BlockerService : AccessibilityService() {
 
         val qp = LinearLayout.LayoutParams(wrap)
         qp.topMargin = dp(26)
-        root.addView(tv("“" + quotes.random() + "”", 17f, 0xFFD5DAF0.toInt(), italic = true), qp)
+        root.addView(tv("\u201C" + quotes.random() + "\u201D", 17f, 0xFFD5DAF0.toInt(), italic = true), qp)
 
         val btn = tv("Back to studying", 15f, 0xFF0A0D18.toInt(), bold = true)
         btn.setPadding(dp(40), dp(16), dp(40), dp(16))
@@ -197,8 +303,9 @@ class BlockerService : AccessibilityService() {
         btnBg.setColor(0xFFEDF0FB.toInt())
         btn.background = btnBg
         btn.setOnClickListener {
+            dismissedUntil = System.currentTimeMillis() + 1500
             hide()
-            performGlobalAction(GLOBAL_ACTION_HOME)
+            goHome()
         }
         val bp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -206,10 +313,12 @@ class BlockerService : AccessibilityService() {
         bp.topMargin = dp(40)
         root.addView(btn, bp)
 
+        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else WindowManager.LayoutParams.TYPE_PHONE
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
