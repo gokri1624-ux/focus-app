@@ -40,9 +40,8 @@ void main() {
       priority: NotificationPriority.LOW,
     ),
     iosNotificationOptions: const IOSNotificationOptions(),
-    foregroundTaskOptions: ForegroundTaskOptions(
-      interval: 15000,
-      isOnceEvent: false,
+        foregroundTaskOptions: ForegroundTaskOptions(
+      eventAction: ForegroundTaskEventAction.repeat(15000),
       autoRunOnBoot: false,
       allowWakeLock: true,
       allowWifiLock: false,
